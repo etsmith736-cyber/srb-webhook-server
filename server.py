@@ -87,6 +87,8 @@ ZOOM_CLIENT_ID        = os.environ.get("ZOOM_CLIENT_ID",        "")
 ZOOM_CLIENT_SECRET    = os.environ.get("ZOOM_CLIENT_SECRET",    "")
 ZOOM_WEBINAR_ID       = os.environ.get("ZOOM_WEBINAR_ID",       "")
 ZOOM_WEBINAR_ID_USA   = os.environ.get("ZOOM_WEBINAR_ID_USA",   "")
+# Third webinar slot, e.g. a one-off UK session that runs alongside the USA one.
+ZOOM_WEBINAR_ID_UK    = os.environ.get("ZOOM_WEBINAR_ID_UK",    "")
 # GHL custom field "Zoom Webinar Join Link" (contact.zoom_webinar_join_link).
 # New SRB sub-account id; the old CMM location used S2sPJyNTkufF8hwru7Wz.
 GHL_CF_ZOOM_JOIN_LINK = os.environ.get("GHL_CF_ZOOM_JOIN_LINK", "bn0T9vt3MD6GaNQ2pnKr")
@@ -3346,14 +3348,13 @@ async def zoom_register(request: Request):
     )
 
 
-@app.post("/zoom-register-usa")
-async def zoom_register_usa(request: Request):
-    """Same as /zoom-register but uses ZOOM_WEBINAR_ID_USA for the USA webinar."""
+async def _zoom_register_with(request: Request, webinar_id: str, env_name: str, tag: str):
+    """Shared body for the per-webinar Zoom registration endpoints."""
     try:
         body = await request.json()
     except Exception:
         body = {}
-    logger.info("[zoom-register-usa] Received webhook request")
+    logger.info(f"[{tag}] Received webhook request")
 
     first_name = extract_field(
         body,
@@ -3399,21 +3400,21 @@ async def zoom_register_usa(request: Request):
         missing.append("contact_id")
     if missing:
         msg = f"Missing required fields: {', '.join(missing)}"
-        logger.warning(f"[zoom-register-usa] {msg}")
+        logger.warning(f"[{tag}] {msg}")
         return JSONResponse(content={"status": "error", "detail": msg}, status_code=400)
 
     logger.info(
-        f"[zoom-register-usa] Registering: {first_name} {last_name} <{email}> "
+        f"[{tag}] Registering: {first_name} {last_name} <{email}> "
         f"(contact_id={contact_id})"
     )
 
-    if not ZOOM_WEBINAR_ID_USA:
-        msg = "ZOOM_WEBINAR_ID_USA environment variable is not set"
-        logger.error(f"[zoom-register-usa] {msg}")
+    if not webinar_id:
+        msg = f"{env_name} environment variable is not set"
+        logger.error(f"[{tag}] {msg}")
         return JSONResponse(content={"status": "error", "detail": msg}, status_code=500)
 
     try:
-        zoom_resp = register_zoom_webinar(first_name, last_name, email, webinar_id=ZOOM_WEBINAR_ID_USA)
+        zoom_resp = register_zoom_webinar(first_name, last_name, email, webinar_id=webinar_id)
     except RuntimeError as exc:
         return JSONResponse(
             content={"status": "error", "detail": str(exc)},
@@ -3423,10 +3424,10 @@ async def zoom_register_usa(request: Request):
     join_url = zoom_resp.get("join_url", "")
     if not join_url:
         msg = f"Zoom API did not return a join_url. Response: {zoom_resp}"
-        logger.error(f"[zoom-register-usa] {msg}")
+        logger.error(f"[{tag}] {msg}")
         return JSONResponse(content={"status": "error", "detail": msg}, status_code=502)
 
-    logger.info(f"[zoom-register-usa] Got join_url for {email}: {join_url}")
+    logger.info(f"[{tag}] Got join_url for {email}: {join_url}")
 
     try:
         update_ghl_contact_zoom_link(contact_id, join_url)
@@ -3440,7 +3441,7 @@ async def zoom_register_usa(request: Request):
             status_code=207,
         )
 
-    logger.info(f"[zoom-register-usa] Completed successfully for {email}")
+    logger.info(f"[{tag}] Completed successfully for {email}")
     return JSONResponse(
         content={
             "status": "ok",
@@ -3449,6 +3450,17 @@ async def zoom_register_usa(request: Request):
         },
         status_code=200,
     )
+
+@app.post("/zoom-register-usa")
+async def zoom_register_usa(request: Request):
+    """Same as /zoom-register but uses ZOOM_WEBINAR_ID_USA for the USA webinar."""
+    return await _zoom_register_with(request, ZOOM_WEBINAR_ID_USA, "ZOOM_WEBINAR_ID_USA", "zoom-register-usa")
+
+
+@app.post("/zoom-register-uk")
+async def zoom_register_uk(request: Request):
+    """Same as /zoom-register but uses ZOOM_WEBINAR_ID_UK (a third, separately-set webinar)."""
+    return await _zoom_register_with(request, ZOOM_WEBINAR_ID_UK, "ZOOM_WEBINAR_ID_UK", "zoom-register-uk")
 
 # ─── Admin / Backfill Endpoints ───────────────────────────────
 
@@ -4595,6 +4607,7 @@ async def root():
         "triage_pipeline_endpoint": "POST /triage-pipeline",
         "zoom_register_endpoint": "POST /zoom-register",
         "zoom_register_usa_endpoint": "POST /zoom-register-usa",
+        "zoom_register_uk_endpoint": "POST /zoom-register-uk",
         "health_endpoint": "GET /health",
     }
 
